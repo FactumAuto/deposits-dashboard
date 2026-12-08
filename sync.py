@@ -105,9 +105,13 @@ CRIT_KW = re.compile(
 CRIT_STRONG = re.compile(r"критери|бюджет\s*[:—–-]|марк[аи]\s*/\s*модел|что хочет|що хоче|запрос\s*:|авто\s*:", re.I)
 CRIT_SKIP = re.compile(r"Выдан через очередь|Рука поднята|^\s*(нбт|ндз|вніс|внес)\b", re.I)
 BUDGET_TXT = re.compile(r"бюджет\w*\s*(?:клієнта|клиента)?\s*(?:[:—–-]|\s—\s)?\s*([^\n;]{1,70})", re.I)
+_CURW = r"(?:\$|usd|дол\w*|у\.?\s?е\.?|евро|євро|euro|eur|€|злот\w*|зл\b|pln|грн)"
 MONEY = re.compile(
-    r"(?:\$\s?\d[\d\s.,]*\d\s*(?:к|k|тис\.?|тыс\.?)?|\d+(?:[.,]\d+)?\s*(?:-|–|до)?\s*\d*(?:[.,]\d+)?\s*(?:к|k|тис\.?|тыс\.?)\s*(?:\$|usd|дол\w*|у\.?\s?е\.?|евро|євро|eur|€)?"
-    r"|\d[\d\s.,]*\d\s*(?:\$|usd|дол\w*|у\.?\s?е\.?|евро|євро|eur|€))", re.I)
+    r"(?:\$\s?\d[\d\s.,]*\d\s*(?:к|k|тис\w*\.?|тыс\w*\.?)?|\d+(?:[.,]\d+)?\s*(?:-|–|до)?\s*\d*(?:[.,]\d+)?\s*(?:к|k|тис\w*\.?|тыс\w*\.?)\s*" + _CURW + "?"
+    r"|\d[\d\s.,]*\d\s*" + _CURW + ")", re.I)
+BUDGET_HEAD = re.compile(
+    r"^(.{0,30}?\d[\d \u00a0.,]*(?:\s*[-–]\s*\d[\d \u00a0.,]*)?\s*(?:к\b|k\b|тис\w*\.?|тыс\w*\.?|т\b)?\s*" + _CURW + "?"
+    r"(?:\s*\+\s*\d+\s*\$?)?(?:\s*(?:под|під)\s+ключ)?)", re.I)
 BUDGET_CHANGE = re.compile(r"бюджет|подня|підня|підвищ|повыс|увелич|знизи|снизи|подняли|до\s+\d+\s*(?:к|k)\b", re.I)
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 PHONE_ANY = re.compile(r"\+?\(?\d[\d\s\-().]{6,}\d")
@@ -134,22 +138,45 @@ def crit_score(text):
     return len(kws) + (3 if CRIT_STRONG.search(text) else 0) + (1 if MONEY.search(text) else 0)
 
 
-MILEAGE_AFTER = re.compile(r"^\s*(?:миль|милі|mi\b|miles|км|km|тыс\.?\s*км|пробег|пробіг)", re.I)
-HAS_CUR = re.compile(r"\$|usd|дол|у\.?\s?е|евро|євро|eur|€|ключ", re.I)
+MILEAGE_AFTER = re.compile(r"^\s*(?:миль|милі|mi\b|miles|км|km|кілометр\w*|километр\w*|тыс\.?\s*км|тис\.?\s*км|т\.?\s*км|пробег|пробіг)", re.I)
+MILEAGE_BEFORE = re.compile(r"(?:пробег|пробіг|пробега|пробігу)\W{0,3}(?:\w+\W+){0,2}$", re.I)
+HAS_CUR = re.compile(r"\$|usd|дол|у\.?\s?е|евро|євро|eur|€|ключ|злот|зл\b|pln", re.I)
+NEXT_LABEL = re.compile(r"\s(?:[А-ЯЁІЇЄA-Z][а-яёіїєa-z]+(?:\s[а-яёіїєa-z/]+)?\s*:|\d+\.\s)")
 
 
-def budget_of(text):
-    m = BUDGET_TXT.search(text or "")
-    if m:
-        b = re.split(r"(?<=\D)\.\s|\s\d+\.\s|,\s*(?=[^\d\s])|\s*\(", m.group(1))[0].strip(" .,:—–-")
-        if re.search(r"\d", b):
+def money_value(s):
+    """Сумма из строки бюджета в единицах валюты («25к» → 25000, «13 под ключ» → 13000); None, если нет."""
+    m = re.search(r"(\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?)\s*(к|k|т\b|тис|тыс)?", s or "", re.I)
+    if not m:
+        return None
+    v = float(m.group(1).replace(" ", "").replace("\u00a0", "").replace(",", "."))
+    if m.group(2) or v < 200:
+        v *= 1000
+    return v
+
+
+def budget_of(text, strict=False):
+    """Бюджет клиента: «Бюджет: …» (первое правдоподобное), иначе сумма с валютой / «к» (не пробег)."""
+    text = text or ""
+    for m in BUDGET_TXT.finditer(text):
+        b = NEXT_LABEL.split(" " + m.group(1))[0]
+        b = re.split(r"(?<=\D)\.\s|,\s*(?=[^\d\s])|\s*\(|✅", b)[0].strip(" .,:;—–-?!")
+        h = BUDGET_HEAD.match(b)
+        b = h.group(1).strip(" .,:;—–-") if h else b
+        v = money_value(b)
+        if v and 2000 <= v <= 500000:
             return b[:60]
+    if strict:
+        return None
     best = None
-    for m in MONEY.finditer(text or ""):
-        if MILEAGE_AFTER.search(text[m.end():m.end() + 12]) and not HAS_CUR.search(m.group(0)):
+    for m in MONEY.finditer(text):
+        tail = text[m.end():m.end() + 14]
+        if not HAS_CUR.search(m.group(0)) and (MILEAGE_AFTER.search(tail) or MILEAGE_BEFORE.search(text[max(0, m.start() - 30):m.start()])):
             continue
-        tail = text[m.end():m.end() + 12]
         v = (m.group(0).strip() + (" под ключ" if re.match(r"\s*под\s+ключ|\s*під\s+ключ", tail, re.I) else ""))[:40]
+        val = money_value(v)
+        if not val or not 2000 <= val <= 500000:
+            continue
         if HAS_CUR.search(v):
             return v
         best = best or v
@@ -172,11 +199,13 @@ def client_criteria(comments, deal_comment, car_field, year_field):
         out.update({"src": "comment", "at": main[0], "by": main[1], "text": main[2]})
         upd = [x for x in items if x[0] > main[0] and BUDGET_CHANGE.search(x[2]) and crit_score(x[2]) >= 2][:3]
         out["upd"] = [{"at": a, "by": b, "text": comment_text(t, 400)} for a, b, t in upd]
-        for _, _, t in upd + [main]:
-            b = budget_of(t)
+        for _, _, t in upd:  # бюджет из более позднего комментария — только если там прямо «бюджет: …»
+            b = budget_of(t, strict=True)
             if b:
                 out["budget"] = b
                 break
+        else:
+            out["budget"] = budget_of(main[2])
     else:
         dc = comment_text(deal_comment)
         dc = re.sub(r"^.*?ManyChat event:\s*\S+\s*", "", dc, flags=re.S | re.I) if "manychat" in dc.lower() else dc
