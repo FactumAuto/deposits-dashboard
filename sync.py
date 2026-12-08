@@ -125,6 +125,14 @@ EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 PHONE_ANY = re.compile(r"\+?\(?\d[\d\s\-().]{6,}\d")
 
 
+def is_phone(s):
+    """Похоже на телефон (а не на годы «2019-2022», пробег, цены): 10+ цифр или 9 цифр без года внутри."""
+    if re.fullmatch(r"\(?(?:(?:19|20)\d\d[\s\-–./()]*)+", s.strip()):
+        return False
+    d = re.sub(r"\D", "", s)
+    return len(d) >= 10 or (len(d) == 9 and not re.search(r"(?<!\d)(?:19|20)\d\d(?!\d)", s))
+
+
 def comment_text(raw, limit=900):
     """Текст комментария для сайта: без BB-кодов, телефонов и почты; ссылки — только домен."""
     t = re.sub(r"\[/?(?:p|br|\*|list)[^\]]*\]", "\n", raw or "", flags=re.I)
@@ -132,7 +140,7 @@ def comment_text(raw, limit=900):
     t = BBCODE.sub("", t)
     t = URL.sub(lambda m: "🔗" + re.sub(r"^https?://(www\.)?", "", m.group(0)).split("/")[0], t)
     t = EMAIL.sub("[почта]", t)
-    t = PHONE_ANY.sub(lambda m: "[тел]" if len(re.sub(r"\D", "", m.group(0))) >= 9 else m.group(0), t)
+    t = PHONE_ANY.sub(lambda m: "[тел]" if is_phone(m.group(0)) else m.group(0), t)
     t = re.sub(r"[ \t\u00a0]+", " ", t)
     t = re.sub(r"\s*\n\s*", "\n", t).strip()
     t = re.sub(r"\n{2,}", "\n", t)
