@@ -213,6 +213,24 @@ table.cmp td.gap,table.cmp th.gap{width:10px;padding:0;background:transparent}
 table.cmp tr.dep-row td{background:#f4f7fd}
 table.cmp td .dl{font-size:12px}
 .tb-h{align-items:center;gap:8px 10px}
+/* критерии клиентов */
+.cr-bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin:2px 0 12px}
+.cr-bar input[type=search]{border:1px solid var(--line);border-radius:8px;padding:5px 10px;font:inherit;font-size:13px;min-width:220px}
+.cr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:12px}
+@media (max-width:700px){.cr-grid{grid-template-columns:1fr}.cr-bar input[type=search]{min-width:0;width:100%}}
+.cr-card{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:#fff;display:flex;flex-direction:column;gap:7px}
+.cr-top{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:baseline;font-size:13px}
+.cr-top .ttl{font-weight:600;color:var(--ink);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cr-meta{font-size:12px;color:var(--ink2)}
+.cr-kv{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px}
+.cr-kv b{font-weight:600}
+.cr-budget{background:var(--green-bg);color:#256c33;border-radius:7px;padding:1px 8px;font-weight:600}
+.cr-text{font-size:13px;line-height:1.45;white-space:pre-wrap;background:#fbfbf9;border-radius:8px;padding:8px 10px;max-height:9.2em;overflow:hidden;position:relative}
+.cr-text.open{max-height:none}
+.cr-more{font-size:12px;color:var(--blue);cursor:pointer;background:none;border:0;padding:0;align-self:flex-start}
+.cr-upd{font-size:12.5px;line-height:1.4;border-left:3px solid var(--amber);padding:2px 0 2px 8px;white-space:pre-wrap}
+.cr-src{font-size:11.5px;color:var(--ink3)}
+.cr-none{font-size:13px;color:var(--ink3);font-style:italic}
 /* ставки vs финал bid.cars */
 .bd-res{display:inline-block;border-radius:999px;padding:1px 8px;font-size:12px;font-weight:600;white-space:nowrap}
 .bd-res.win{background:var(--green-bg);color:#256c33}
@@ -295,6 +313,7 @@ table.one td .dl{font-size:12px}
     <button class="chip" data-view="trend">Динамика</button>
     <button class="chip" data-view="anal">Аналитика</button>
     <button class="chip" data-view="bids">Ставки</button>
+    <button class="chip" data-view="crit">Критерии клиентов</button>
     <button class="chip nc-chip" data-view="nocrm">Задачи без CRM <span class="nc-badge" id="ncBadge"></span></button>
     <span class="sp"></span>
     <label class="opt" style="margin:0"><input type="checkbox" id="onlyBad"> только с просрочкой</label>
@@ -962,15 +981,51 @@ function drawBids(){
   vbox.querySelectorAll('[data-bf]').forEach(b=>b.onclick=()=>{st.bidF=st.bidF===b.dataset.bf?'all':b.dataset.bf; drawBids();});
   vbox.querySelectorAll('[data-bm]').forEach(b=>b.onclick=e=>{e.preventDefault(); const m=b.dataset.bm; st.bidM=(st.bidM===m||!m)?'':m; drawBids();});
 }
+
+// ---- критерии клиентов: что ищет клиент по каждому депозиту (для менеджеров по подбору)
+st.crQ=''; st.crDir=''; st.crOnly=false;
+function drawCrit(rows){
+  const list=rows.filter(d=>d.st!=='UC_23XX7W');
+  const has=d=>d.crit&&d.crit.src;
+  const dirs=['usa','kor','chn','eur'];
+  const q=st.crQ.trim().toLowerCase();
+  const txt=d=>[d.t,d.crit&&d.crit.car,d.crit&&d.crit.budget,d.crit&&d.crit.text,...((d.crit&&d.crit.upd)||[]).map(u=>u.text),U[d.m]&&U[d.m].n].join(' ').toLowerCase();
+  let L=list.filter(d=>(!st.crDir||d.dir===st.crDir)&&(!st.crOnly||has(d))&&(!q||txt(d).includes(q)));
+  const fresh=d=>Math.max(d.crit&&d.crit.at||0,...((d.crit&&d.crit.upd)||[]).map(u=>u.at||0));
+  L.sort((a,b)=>(has(b)-has(a))||fresh(b)-fresh(a)||b.id-a.id);
+  const fd=t=>new Date(t).toLocaleDateString('ru-RU',{timeZone:'Europe/Kiev',day:'2-digit',month:'2-digit'});
+  const who=m=>U[m]?U[m].n:'';
+  const cnt=k=>list.filter(d=>!k||d.dir===k).length;
+  const card=d=>{ const c=d.crit||{}; const days=d.ds?Math.floor(age(d.ds)):null;
+    return `<div class="cr-card">
+      <div class="cr-top"><a href="${D.portal}/crm/deal/details/${d.id}/" target="_blank" rel="noopener">#${d.id}</a><span class="dirtag ${d.dir||'usa'} ${d.dirSrc==='field'?'':'auto'}">${DIRN[d.dir||'usa']}${d.dirSrc==='field'?'':'*'}</span>${d.t?`<span class="ttl" title="${esc(d.t)}">${esc(d.t)}</span>`:''}</div>
+      <div class="cr-meta">${esc(who(d.m))}${U[d.m]&&U[d.m].office?' · '+esc(U[d.m].office):''} · ${SHORT[d.st]||STG[d.st]||''}${days!=null?` · в депозите ${days} дн`:''}</div>
+      ${c.car||c.budget?`<div class="cr-kv">${c.car?`<span>Авто: <b>${esc(c.car)}</b></span>`:''}${c.budget?`<span>Бюджет: <span class="cr-budget">${esc(c.budget)}</span></span>`:''}</div>`:''}
+      ${c.text?`<div class="cr-text">${esc(c.text)}</div><button class="cr-more" data-crm>показать полностью</button>`:`<div class="cr-none">Критерии в комментариях не найдены — откройте сделку.</div>`}
+      ${(c.upd||[]).map(u=>`<div class="cr-upd"><b>${fd(u.at)}${who(u.by)?' · '+esc(who(u.by)):''}:</b> ${esc(u.text)}</div>`).join('')}
+      ${c.src?`<div class="cr-src">${c.src==='comment'?`Из комментария ${c.at?fd(c.at):''}${who(c.by)?' · '+esc(who(c.by)):''}`:'Из описания сделки'}${(c.upd||[]).length?' · ниже — изменения после него':''}</div>`:''}
+    </div>`; };
+  vbox.innerHTML=`<div class="card"><div class="vb-h tb-h"><h3>Критерии клиентов</h3><span class="muted small">депозиты в работе (без «на возврате») · ${L.length} из ${list.length}</span></div>
+    <div class="cr-bar"><span class="seg2"><button data-crd="" class="${st.crDir?'':'on'}">Все рынки ${cnt('')}</button>${dirs.map(k=>`<button data-crd="${k}" class="${st.crDir===k?'on':''}">${DIRN[k]} ${cnt(k)}</button>`).join('')}</span>
+      <input type="search" id="crQ" placeholder="Поиск: марка, модель, бюджет, менеджер…" value="${esc(st.crQ)}">
+      <label class="small"><input type="checkbox" id="crOnly" ${st.crOnly?'checked':''}> только с найденными критериями</label></div>
+    ${L.length?`<div class="cr-grid">${L.map(card).join('')}</div>`:`<div class="empty">Ничего не найдено.</div>`}</div>
+  <div class="note"><b>Как собирается.</b> Список — все депозиты в работе (стадии «Торгуем», «Двигаем по параметрам», «Близок к реализации»); когда сделка уходит из этих стадий (купили, возврат), она пропадает отсюда при ближайшем обновлении. Критерии — самый свежий комментарий в сделке, где описано, что ищет клиент (марка/модель, годы, пробег, комплектация, бюджет, «критерии», «рассматривает» и т.п.); ниже — более поздние комментарии, где менялся бюджет или запрос. Если таких комментариев нет — описание сделки. «Авто» — поле «Марка/Модель» сделки. Рынок — направление сделки (* — определено автоматически). Телефоны и почта клиентов скрыты. Чтобы критерии находились точно, пишите их одним комментарием: «Критерии: … Бюджет: …».</div>`;
+  vbox.querySelectorAll('[data-crd]').forEach(b=>b.onclick=()=>{st.crDir=b.dataset.crd; drawCrit(rows);});
+  const qi=document.getElementById('crQ'); qi.oninput=()=>{ st.crQ=qi.value; clearTimeout(qi._t); qi._t=setTimeout(()=>{ drawCrit(rows); const n=document.getElementById('crQ'); n.focus(); n.setSelectionRange(n.value.length,n.value.length); },250); };
+  document.getElementById('crOnly').onchange=e=>{st.crOnly=e.target.checked; drawCrit(rows);};
+  vbox.querySelectorAll('.cr-text').forEach(el=>{ const b=el.nextElementSibling; if(el.scrollHeight<=el.clientHeight+4){ b.remove(); } });
+  vbox.querySelectorAll('[data-crm]').forEach(b=>b.onclick=()=>{ const t=b.previousElementSibling; t.classList.toggle('open'); b.textContent=t.classList.contains('open')?'свернуть':'показать полностью'; });
+}
 function render(){
   expandAll.style.display=st.group&&st.view==='deals'?'':'none';
   const rows=scoped();
   drawTiles(rows);
   const shown=rows.filter(passesActive);
-  const special=st.view==='rating'||st.view==='trend'||st.view==='anal'||st.view==='nocrm'||st.view==='bids';
+  const special=st.view==='rating'||st.view==='trend'||st.view==='anal'||st.view==='nocrm'||st.view==='bids'||st.view==='crit';
   document.getElementById('tblWrap').style.display=special?'none':''; vbox.style.display=special?'':'none';
-  document.getElementById('tools').style.display=(st.view==='trend'||st.view==='anal'||st.view==='nocrm'||st.view==='bids')?'none':'';
-  if(st.view==='deals') drawDeals(shown); else if(st.view==='rating') drawRating(rows); else if(st.view==='trend') drawTrend(); else if(st.view==='anal') drawAnal(rows); else if(st.view==='nocrm') drawNoCrm(); else if(st.view==='bids') drawBids(); else drawAgg(st.active.size||st.onlyBad?shown:rows, st.view);
+  document.getElementById('tools').style.display=(st.view==='trend'||st.view==='anal'||st.view==='nocrm'||st.view==='bids'||st.view==='crit')?'none':'';
+  if(st.view==='deals') drawDeals(shown); else if(st.view==='rating') drawRating(rows); else if(st.view==='trend') drawTrend(); else if(st.view==='anal') drawAnal(rows); else if(st.view==='nocrm') drawNoCrm(); else if(st.view==='bids') drawBids(); else if(st.view==='crit') drawCrit(rows); else drawAgg(st.active.size||st.onlyBad?shown:rows, st.view);
 }
 
 document.getElementById('note').innerHTML=`
