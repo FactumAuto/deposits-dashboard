@@ -103,6 +103,13 @@ CRIT_KW = re.compile(
     r"паливо|топливо|салон|опці|опци|розгляда|рассматрива|хоче\b|хочет|интересу|цікав|под ключ|під ключ|привод|кузов|"
     r"гибрид|гібрид|електро|электро|дизель|бензин|альтернатив", re.I)
 CRIT_STRONG = re.compile(r"критери|бюджет\s*[:—–-]|марк[аи]\s*/\s*модел|что хочет|що хоче|запрос\s*:|авто\s*:", re.I)
+CRIT_LABELS = re.compile(
+    r"(?:марка|модель|год[а-яё]*|рік|роки|пробег|пробіг|цвет[а-яё]*|колір|кольор[а-яіє]*|салон|комплектац[а-яіє]*|"
+    r"опци[а-яё]*|опці[а-яіїє]*|двигат[а-яё]*|двигун|паливо|топливо|привод|бюджет|запрос)\s*[:–-]", re.I)
+CRIT_NEG = re.compile(
+    r"ушла за|ушел за|ушёл за|пішла за|просч[её]т был|прорахунок був|отправил[а]?\s.{0,30}вариант|скинув\s.{0,30}варіант|"
+    r"надіслав\s.{0,30}варіант|торги на|на торги|выиграли|виграли|проиграли|програли|перебили|договор|договір|оплат|страхов|"
+    r"предложить было нечего|нет вариантов|немає варіантів|созвонил|созвонились|передзвонив|поспілкувався|перезвон", re.I)
 CRIT_SKIP = re.compile(r"Выдан через очередь|Рука поднята|^\s*(нбт|ндз|вніс|внес)\b", re.I)
 BUDGET_TXT = re.compile(r"бюджет\w*\s*(?:клієнта|клиента)?\s*(?:[:—–-]|\s—\s)?\s*([^\n;]{1,70})", re.I)
 _CURW = r"(?:\$|usd|дол\w*|у\.?\s?е\.?|евро|євро|euro|eur|€|злот\w*|зл\b|pln|грн)"
@@ -112,6 +119,7 @@ MONEY = re.compile(
 BUDGET_HEAD = re.compile(
     r"^(.{0,30}?\d[\d \u00a0.,]*(?:\s*[-–]\s*\d[\d \u00a0.,]*)?\s*(?:к\b|k\b|тис\w*\.?|тыс\w*\.?|т\b)?\s*" + _CURW + "?"
     r"(?:\s*\+\s*\d+\s*\$?)?(?:\s*(?:под|під)\s+ключ)?)", re.I)
+CRIT_UPDATE = re.compile(r"бюджет|критери|подня|підня|підвищ|повыс|увелич|расшир|розшир|готов[а-яіїє]*\s+(?:смотреть|рассмотреть|розглянути|дивитис)|альтернатив", re.I)
 BUDGET_CHANGE = re.compile(r"бюджет|подня|підня|підвищ|повыс|увелич|знизи|снизи|подняли|до\s+\d+\s*(?:к|k)\b", re.I)
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 PHONE_ANY = re.compile(r"\+?\(?\d[\d\s\-().]{6,}\d")
@@ -193,12 +201,17 @@ def client_criteria(comments, deal_comment, car_field, year_field):
             continue
         items.append((ms(c.get("CREATED")) or 0, str(c.get("AUTHOR_ID") or ""), txt))
     items.sort(key=lambda x: -x[0])
-    main = next((x for x in items if crit_score(x[2]) >= 4), None)
+    def kind(t):  # 2 — структурированные критерии, 1 — похоже на критерии, 0 — нет
+        sc, lab, neg = crit_score(t), len(CRIT_LABELS.findall(t)), len(CRIT_NEG.findall(t))
+        if sc >= 4 and (lab >= 2 or re.search(r"критери", t, re.I)) and neg <= lab:
+            return 2
+        return 1 if sc >= 5 and not neg else 0
+    main = next((x for x in items if kind(x[2]) == 2), None) or next((x for x in items if kind(x[2]) == 1), None)
     out = {"car": " ".join(v for v in (clean_title(car_field or ""), clean_title(year_field or "")) if v) or None}
     if main:
         out.update({"src": "comment", "at": main[0], "by": main[1], "text": main[2]})
-        upd = [x for x in items if x[0] > main[0] and BUDGET_CHANGE.search(x[2]) and crit_score(x[2]) >= 2][:3]
-        out["upd"] = [{"at": a, "by": b, "text": comment_text(t, 400)} for a, b, t in upd]
+        upd = [x for x in items if x[0] > main[0] and CRIT_UPDATE.search(x[2]) and not CRIT_NEG.search(x[2]) and crit_score(x[2]) >= 2][:2]
+        out["upd"] = [{"at": a, "by": b, "text": comment_text(t, 220)} for a, b, t in upd]
         for _, _, t in upd:  # бюджет из более позднего комментария — только если там прямо «бюджет: …»
             b = budget_of(t, strict=True)
             if b:
