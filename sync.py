@@ -97,6 +97,95 @@ BID_NO_ADD = re.compile(r"^.{0,25}?без\s+добив", re.I)
 BID_ADD = re.compile(r"^" + _CUR + r"\s*[-–,/]?\s*(?:\+\s*(?:добив\w*|добавк\w*)?|добив\w*|добавк\w*)\s*[=:]?\s*\$?\s*(\d{2,4})(?![\d])", re.I)
 CAD_WORD = re.compile(r"кад|\bcad\b|канад", re.I)
 
+# ---- критерии клиента (вкладка «Критерии»): из комментариев сделки
+CRIT_KW = re.compile(
+    r"критери|бюджет|марк[аи]\s*/\s*модел|пробі?ег|пробіг|комплектаці|комплектац|\bрок[иі]\s*:|\bгод[аы]?\s*:|колір|цвет|двигун|двигател|"
+    r"паливо|топливо|салон|опці|опци|розгляда|рассматрива|хоче\b|хочет|интересу|цікав|под ключ|під ключ|привод|кузов|"
+    r"гибрид|гібрид|електро|электро|дизель|бензин|альтернатив", re.I)
+CRIT_STRONG = re.compile(r"критери|бюджет\s*[:—–-]|марк[аи]\s*/\s*модел|что хочет|що хоче|запрос\s*:|авто\s*:", re.I)
+CRIT_SKIP = re.compile(r"Выдан через очередь|Рука поднята|^\s*(нбт|ндз|вніс|внес)\b", re.I)
+BUDGET_TXT = re.compile(r"бюджет\w*\s*(?:клієнта|клиента)?\s*(?:[:—–-]|\s—\s)?\s*([^\n;]{1,70})", re.I)
+MONEY = re.compile(
+    r"(?:\$\s?\d[\d\s.,]*\d\s*(?:к|k|тис\.?|тыс\.?)?|\d+(?:[.,]\d+)?\s*(?:-|–|до)?\s*\d*(?:[.,]\d+)?\s*(?:к|k|тис\.?|тыс\.?)\s*(?:\$|usd|дол\w*|у\.?\s?е\.?|евро|євро|eur|€)?"
+    r"|\d[\d\s.,]*\d\s*(?:\$|usd|дол\w*|у\.?\s?е\.?|евро|євро|eur|€))", re.I)
+BUDGET_CHANGE = re.compile(r"бюджет|подня|підня|підвищ|повыс|увелич|знизи|снизи|подняли|до\s+\d+\s*(?:к|k)\b", re.I)
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
+PHONE_ANY = re.compile(r"\+?\(?\d[\d\s\-().]{6,}\d")
+
+
+def comment_text(raw, limit=900):
+    """Текст комментария для сайта: без BB-кодов, телефонов и почты; ссылки — только домен."""
+    t = re.sub(r"\[/?(?:p|br|\*|list)[^\]]*\]", "\n", raw or "", flags=re.I)
+    t = re.sub(r"\[url=([^\]]+)\][^\[]*\[/url\]", r" \1 ", t, flags=re.I)
+    t = BBCODE.sub("", t)
+    t = URL.sub(lambda m: "🔗" + re.sub(r"^https?://(www\.)?", "", m.group(0)).split("/")[0], t)
+    t = EMAIL.sub("[почта]", t)
+    t = PHONE_ANY.sub(lambda m: "[тел]" if len(re.sub(r"\D", "", m.group(0))) >= 9 else m.group(0), t)
+    t = re.sub(r"[ \t\u00a0]+", " ", t)
+    t = re.sub(r"\s*\n\s*", "\n", t).strip()
+    t = re.sub(r"\n{2,}", "\n", t)
+    return t if len(t) <= limit else t[:limit].rsplit(" ", 1)[0] + "…"
+
+
+def crit_score(text):
+    if not text or CRIT_SKIP.search(text):
+        return 0
+    kws = {m.group(0).lower()[:5] for m in CRIT_KW.finditer(text)}
+    return len(kws) + (3 if CRIT_STRONG.search(text) else 0) + (1 if MONEY.search(text) else 0)
+
+
+MILEAGE_AFTER = re.compile(r"^\s*(?:миль|милі|mi\b|miles|км|km|тыс\.?\s*км|пробег|пробіг)", re.I)
+HAS_CUR = re.compile(r"\$|usd|дол|у\.?\s?е|евро|євро|eur|€|ключ", re.I)
+
+
+def budget_of(text):
+    m = BUDGET_TXT.search(text or "")
+    if m:
+        b = re.split(r"(?<=\D)\.\s|\s\d+\.\s|,\s*(?=[^\d\s])|\s*\(", m.group(1))[0].strip(" .,:—–-")
+        if re.search(r"\d", b):
+            return b[:60]
+    best = None
+    for m in MONEY.finditer(text or ""):
+        if MILEAGE_AFTER.search(text[m.end():m.end() + 12]) and not HAS_CUR.search(m.group(0)):
+            continue
+        tail = text[m.end():m.end() + 12]
+        v = (m.group(0).strip() + (" под ключ" if re.match(r"\s*под\s+ключ|\s*під\s+ключ", tail, re.I) else ""))[:40]
+        if HAS_CUR.search(v):
+            return v
+        best = best or v
+    return best
+
+
+def client_criteria(comments, deal_comment, car_field, year_field):
+    """Критерии клиента: самый свежий «содержательный» комментарий (критерии, бюджет, марка/модель…)
+    + более поздние комментарии, где менялся бюджет/критерии. Если таких нет — описание сделки."""
+    items = []
+    for c in comments:
+        txt = comment_text(c.get("COMMENT"))
+        if len(txt) < 25 or SYSTEM_COMMENT.search(c.get("COMMENT") or ""):
+            continue
+        items.append((ms(c.get("CREATED")) or 0, str(c.get("AUTHOR_ID") or ""), txt))
+    items.sort(key=lambda x: -x[0])
+    main = next((x for x in items if crit_score(x[2]) >= 4), None)
+    out = {"car": " ".join(v for v in (clean_title(car_field or ""), clean_title(year_field or "")) if v) or None}
+    if main:
+        out.update({"src": "comment", "at": main[0], "by": main[1], "text": main[2]})
+        upd = [x for x in items if x[0] > main[0] and BUDGET_CHANGE.search(x[2]) and crit_score(x[2]) >= 2][:3]
+        out["upd"] = [{"at": a, "by": b, "text": comment_text(t, 400)} for a, b, t in upd]
+        for _, _, t in upd + [main]:
+            b = budget_of(t)
+            if b:
+                out["budget"] = b
+                break
+    else:
+        dc = comment_text(deal_comment)
+        dc = re.sub(r"^.*?ManyChat event:\s*\S+\s*", "", dc, flags=re.S | re.I) if "manychat" in dc.lower() else dc
+        if crit_score(dc) >= 3:
+            out.update({"src": "deal", "text": dc, "budget": budget_of(dc)})
+        else:
+            out["src"] = None
+    return out
+
 
 def _num(s):
     return int(re.sub(r"\D", "", s))
@@ -415,14 +504,19 @@ def collect(bx, now_ms):
             dir_map = {str(i["ID"]): region_of_text(i.get("VALUE")) for i in f.get("items") or []}
             log(f"Поле направления: {code} «{label}»")
             break
+    car_field = next((c for c, f in deal_fields.items() if c.startswith("UF_") and
+                      (f.get("formLabel") or f.get("listLabel") or f.get("title") or "").strip().lower() == "марка/модель"), None)
+    year_field = next((c for c, f in deal_fields.items() if c.startswith("UF_") and
+                       (f.get("formLabel") or f.get("listLabel") or f.get("title") or "").strip().lower() == "год"), None)
     select = ["ID", "TITLE", "STAGE_ID", "ASSIGNED_BY_ID", "DATE_CREATE", "MOVED_TIME", "CONTACT_ID"]
     if dir_field:
         select.append(dir_field)
+    dep_select = select + ["COMMENTS"] + [f for f in (car_field, year_field) if f]
 
     # 1) депозиты в работе
     deals = bx.all("crm.deal.list", {
         "filter": {"CATEGORY_ID": CATEGORY_ID, "STAGE_ID": dep_stages},
-        "select": select,
+        "select": dep_select,
     })
     dep_set = {d["ID"] for d in deals}
     log(f"Депозитов: {len(deals)}")
@@ -686,6 +780,8 @@ def collect(bx, now_ms):
             "torg": {"last": last(x["torg"]), "n30": n30(x["torg"])},
             "calc": {"last": last(x["calc"]), "n30": n30(x["calc"])},
             "tot": tot,  # сколько всего с момента попадания в депозит
+            "crit": client_criteria(comments.get(i, []), d.get("COMMENTS"),
+                                    d.get(car_field) if car_field else None, d.get(year_field) if year_field else None),
         })
 
     win_rows = []
