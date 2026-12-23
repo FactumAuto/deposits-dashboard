@@ -931,26 +931,64 @@ def site_url():
 SEED_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "history", "seed.enc.json")
 
 
-def load_previous(password):
-    """Прошлые данные (снимки, статистика по дням) берём из уже опубликованного data.enc.json — без коммитов.
-    Если сайт недоступен (например, сразу после переноса репозитория на другой аккаунт — адрес сайта меняется),
-    берём сохранённую копию из history/seed.enc.json, если она есть в репозитории."""
-    if not password:
-        return {}
-    url = site_url()
-    if url:
+def _decrypt_any(pkg, passwords):
+    """Расшифровать первым подходящим паролем (новый, затем прежний - см. смену пароля в README, раздел 5)."""
+    error = None
+    for password in passwords:
+        try:
+            return json.loads(decrypt(pkg, password))
+        except Exception as e:  # не тот пароль
+            error = e
+    raise error or ValueError("нет пароля")
+
+
+def _fetch_site_data(url, attempts=3):
+    """Опубликованный data.enc.json. None - файла на сайте ещё нет (первый запуск, новый адрес).
+    Сайт не ответил (сеть, 5xx) - после нескольких попыток запуск останавливается: иначе один сбой сети
+    стёр бы всю историю. На сайте остаются прежние данные, следующий запуск (через час) попробует снова."""
+    error = None
+    for attempt in range(attempts):
         try:
             req = urllib.request.Request(f"{url}data.enc.json?t={int(time.time())}", headers={"Cache-Control": "no-cache"})
             with urllib.request.urlopen(req, timeout=30) as r:
-                prev = json.loads(decrypt(json.loads(r.read().decode()), password))
-            print(f"История: загружено снимков {len(prev.get('hist') or [])}, дней статистики {len(prev.get('daily') or {})}")
-            return prev
-        except Exception as e:  # первый запуск, смена пароля, сайт недоступен
-            print(f"История: с сайта не загрузилась ({type(e).__name__})")
+                return json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            error = e
+        except Exception as e:  # обрыв связи, таймаут, битый ответ
+            error = e
+        if attempt + 1 < attempts:
+            time.sleep(10 * (attempt + 1))
+    sys.exit(f"История: сайт не ответил ({type(error).__name__}) - запуск остановлен, чтобы не потерять историю")
+
+
+def load_previous(passwords):
+    """Прошлые данные (снимки, статистика по дням) берём из уже опубликованного data.enc.json — без коммитов.
+    ``passwords`` - пароль, которым шифруем сейчас, и (при смене пароля) прежний: история читается любым из них
+    и дальше пишется новым. Если на сайте данных ещё нет (например, сразу после переноса репозитория на другой
+    аккаунт — адрес сайта меняется), берём сохранённую копию из history/seed.enc.json, если она есть в репозитории."""
+    if isinstance(passwords, str):
+        passwords = [passwords]
+    passwords = [p for p in (passwords or []) if p]
+    if not passwords:
+        return {}
+    url = site_url()
+    if url:
+        pkg = _fetch_site_data(url)
+        if pkg is None:
+            print("История: на сайте данных ещё нет")
+        else:
+            try:
+                prev = _decrypt_any(pkg, passwords)
+                print(f"История: загружено снимков {len(prev.get('hist') or [])}, дней статистики {len(prev.get('daily') or {})}")
+                return prev
+            except Exception as e:  # пароль сменили без перешифровки (README, раздел 5)
+                print(f"История: с сайта не расшифровалась ({type(e).__name__})")
     if os.path.exists(SEED_FILE):
         try:
             with open(SEED_FILE, encoding="utf-8") as f:
-                prev = json.loads(decrypt(json.load(f), password))
+                prev = _decrypt_any(json.load(f), passwords)
             print(f"История: взята из {os.path.relpath(SEED_FILE)} — дней статистики {len(prev.get('daily') or {})}")
             return prev
         except Exception as e:
@@ -1026,8 +1064,11 @@ def main():
     now_ms = int(time.time() * 1000)
     t0 = time.time()
     data = collect(bx, now_ms)
-    password = os.environ.get("DASH_PASSWORD")
-    prev = load_previous(password)
+    # Смена пароля без потери истории (README, раздел 5): пока задан DASH_PASSWORD_NEXT, данные шифруются им,
+    # а прошлые данные читаются и новым, и прежним паролем (DASH_PASSWORD).
+    old_password = os.environ.get("DASH_PASSWORD")
+    password = os.environ.get("DASH_PASSWORD_NEXT") or old_password
+    prev = load_previous([password, old_password])
     data["hist"] = merge_history(prev.get("hist") or [], snapshot(data))
     data["daily"] = merge_daily(prev.get("daily"), data.get("daily") or {}, now_ms)
     data["depd"] = merge_depd(prev.get("depd"), data.get("depd") or {}, now_ms)
