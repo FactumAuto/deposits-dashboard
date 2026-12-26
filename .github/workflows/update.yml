@@ -38,6 +38,8 @@ jobs:
           BITRIX_WEBHOOK: ${{ secrets.BITRIX_WEBHOOK }}
           DASH_PASSWORD: ${{ secrets.DASH_PASSWORD }}
           DASH_PASSWORD_NEXT: ${{ secrets.DASH_PASSWORD_NEXT }}   # только на время смены пароля (README, раздел 5)
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}   # «Передача на ОР» → Telegram (README, раздел 3б), необязательно
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: python sync.py
 
       - uses: actions/configure-pages@v5
