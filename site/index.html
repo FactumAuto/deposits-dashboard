@@ -213,6 +213,15 @@ table.cmp td.gap,table.cmp th.gap{width:10px;padding:0;background:transparent}
 table.cmp tr.dep-row td{background:#f4f7fd}
 table.cmp td .dl{font-size:12px}
 .tb-h{align-items:center;gap:8px 10px}
+/* передача на ОР */
+.an-tile.t2.or-red .v{color:#b3261e}.an-tile.t2.or-yellow .v{color:#9a6a00}
+.or-tbl td{vertical-align:top}
+.or-tbl .or-id{white-space:nowrap}
+.or-tbl .or-t{white-space:normal;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+tr.or-row.red td:first-child{box-shadow:inset 4px 0 0 #d93025}
+tr.or-row.yellow td:first-child{box-shadow:inset 4px 0 0 #f2b600}
+.or-b{display:inline-block;border-radius:999px;padding:1px 8px;font-size:12px;font-weight:600;white-space:nowrap}
+.or-b.red{background:#fde7e5;color:#b3261e}.or-b.yellow{background:#fff4cc;color:#8a5d06}.or-b.ok{background:#f2f1ec;color:var(--ink3);font-weight:500}
 /* критерии клиентов */
 .cr-bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin:2px 0 12px}
 .cr-bar input[type=search]{border:1px solid var(--line);border-radius:8px;padding:5px 10px;font:inherit;font-size:13px;min-width:240px}
@@ -314,6 +323,7 @@ table.one td .dl{font-size:12px}
     <button class="chip" data-view="anal">Аналитика</button>
     <button class="chip" data-view="bids">Ставки</button>
     <button class="chip" data-view="crit">Критерии клиентов</button>
+    <button class="chip" data-view="or">Передача на ОР</button>
     <button class="chip nc-chip" data-view="nocrm">Задачи без CRM <span class="nc-badge" id="ncBadge"></span></button>
     <span class="sp"></span>
     <label class="opt" style="margin:0"><input type="checkbox" id="onlyBad"> только с просрочкой</label>
@@ -1049,16 +1059,53 @@ function drawCrit(rows){
   const qi=document.getElementById('crQ'); qi.oninput=()=>{ st.crQ=qi.value; clearTimeout(qi._t); qi._t=setTimeout(()=>{ drawCrit(rows); const n=document.getElementById('crQ'); n.focus(); n.setSelectionRange(n.value.length,n.value.length); },250); };
   document.getElementById('crOnly').onchange=e=>{st.crOnly=e.target.checked; drawCrit(rows);};
 }
+// ---- передача на ОР: светофор по депозитам (красный — пора передавать на отдел реализации, жёлтый — обсудить с РОПом)
+st.orF='flag';
+const OR_RED_DAYS=30, OR_YELLOW_FROM=8, OR_IDLE_DAYS=7;
+function orInfo(d){
+  const acts=[d.torg&&d.torg.last,d.chk&&d.chk.last].filter(Boolean);
+  const ref=Math.max(d.ds||0,...acts), dep=d.ds?age(d.ds):null, idle=ref?age(ref):null;
+  let lv='';
+  if(d.st!=='UC_23XX7W'&&d.ds&&idle>=OR_IDLE_DAYS){ if(dep>OR_RED_DAYS) lv='red'; else if(dep>=OR_YELLOW_FROM-1) lv='yellow'; }
+  return {lv,dep,idle,last:acts.length?Math.max(...acts):null};
+}
+function drawOr(rows){
+  const list=rows.filter(d=>d.st!=='UC_23XX7W').map(d=>Object.assign({d},orInfo(d)));
+  const red=list.filter(x=>x.lv==='red'), yel=list.filter(x=>x.lv==='yellow'), ok=list.filter(x=>!x.lv);
+  let L=st.orF==='red'?red:st.orF==='yellow'?yel:st.orF==='all'?list:[...red,...yel];
+  const rk={red:0,yellow:1,'':2};
+  L=[...L].sort((a,b)=>rk[a.lv]-rk[b.lv]||b.dep-a.dep);
+  const fd=t=>t?new Date(t).toLocaleDateString('ru-RU',{timeZone:'Europe/Kiev',day:'2-digit',month:'2-digit'}):'—';
+  const who=m=>U[m]?U[m].n:'', off=m=>U[m]?U[m].office:'';
+  const tile=(k,cls,l,v,s)=>`<div class="an-tile t2 or-${cls}${st.orF===k?' sel':''}" data-orf="${k}"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`;
+  const badge=x=>x.lv==='red'?'<span class="or-b red">передать на ОР</span>':x.lv==='yellow'?'<span class="or-b yellow">обсудить с РОПом</span>':'<span class="or-b ok">в работе</span>';
+  vbox.innerHTML=`<div class="card"><div class="vb-h tb-h"><h3>Передача на ОР</h3><span class="muted small">депозиты в работе (без «на возврате») · торги и проверки (Корея, Китай, Европа) по задачам в проектах</span></div>
+    <div class="an-tiles">
+      ${tile('red','red','🔴 Передать на ОР',red.length,`больше ${OR_RED_DAYS} дней в депозите и ${OR_IDLE_DAYS}+ дней без торгов/проверок`)}
+      ${tile('yellow','yellow','🟡 Обсудить с РОПом',yel.length,`с ${OR_YELLOW_FROM}-го дня в депозите и ${OR_IDLE_DAYS}+ дней без торгов/проверок`)}
+      ${tile('flag','flag','Красные + жёлтые',red.length+yel.length,'показаны по умолчанию')}
+      ${tile('all','ok','Все депозиты',list.length,`${ok.length} в норме`)}
+    </div>
+    ${L.length?`<div class="rtbl-wrap"><table class="rtbl or-tbl"><thead><tr><th>Сделка</th><th>Менеджер</th><th class="hide-m">Офис</th><th class="num">В депозите</th><th class="num">Без торгов/проверок</th><th class="hide-m">Последний торг</th><th class="hide-m">Последняя проверка</th><th>Статус</th></tr></thead><tbody>
+      ${L.map(x=>{ const d=x.d; return `<tr class="or-row ${x.lv||'ok'}"><td class="or-id"><a href="${D.portal}/crm/deal/details/${d.id}/" target="_blank" rel="noopener">#${d.id}</a><span class="dirtag ${d.dir||'usa'} ${d.dirSrc==='field'?'':'auto'}">${DIRN[d.dir||'usa']}${d.dirSrc==='field'?'':'*'}</span>${d.t?`<div class="small muted or-t">${esc(d.t)}</div>`:''}</td>
+        <td>${esc(who(d.m))}</td><td class="hide-m small muted">${esc(off(d.m))}</td>
+        <td class="num">${x.dep!=null?Math.floor(x.dep)+' дн':'—'}</td><td class="num"><b>${x.idle!=null?Math.floor(x.idle)+' дн':'—'}</b></td>
+        <td class="hide-m small">${fd(d.torg&&d.torg.last)}</td><td class="hide-m small">${fd(d.chk&&d.chk.last)}</td><td>${badge(x)}</td></tr>`; }).join('')}
+    </tbody></table></div>`:`<div class="empty">Нет депозитов в этой группе.</div>`}</div>
+  <div class="note"><b>Как считается.</b> «В депозите» — дней с перехода сделки в депозит. «Без торгов/проверок» — дней с последней задачи по сделке в проектах «1.2 Торги», «1.01 Китай - Запросы», «1.02 Корея - Запросы», «1.0 Европа - Запросы» (если с момента депозита задач не было — с даты депозита). 🔴 — больше ${OR_RED_DAYS} дней в депозите и ${OR_IDLE_DAYS}+ дней без торгов/проверок: передать на отдел реализации. 🟡 — с ${OR_YELLOW_FROM}-го дня в депозите (первые 7 дней не считаются) и ${OR_IDLE_DAYS}+ дней без торгов/проверок: руководителю ОР посмотреть и обсудить с РОПом. О новых красных и жёлтых депозитах раз в час приходит сообщение в Telegram (если подключён бот, README раздел 3б).</div>`;
+  vbox.querySelectorAll('[data-orf]').forEach(b=>b.onclick=()=>{st.orF=b.dataset.orf; drawOr(rows);});
+}
+if(location.hash==='#or'){ let n=0; const t=setInterval(()=>{ const b=document.querySelector('[data-view="or"]'); if(b&&b.offsetParent&&++n>1){ clearInterval(t); b.click(); } },700); setTimeout(()=>clearInterval(t),120000); }
 function render(){
   expandAll.style.display=st.group&&st.view==='deals'?'':'none';
   const rows=scoped();
   drawTiles(rows);
   const shown=rows.filter(passesActive);
-  const special=st.view==='rating'||st.view==='trend'||st.view==='anal'||st.view==='nocrm'||st.view==='bids'||st.view==='crit';
+  const special=st.view==='rating'||st.view==='trend'||st.view==='anal'||st.view==='nocrm'||st.view==='bids'||st.view==='crit'||st.view==='or';
   document.getElementById('tblWrap').style.display=special?'none':''; vbox.style.display=special?'':'none';
-  document.getElementById('tools').style.display=(st.view==='trend'||st.view==='anal'||st.view==='nocrm'||st.view==='bids'||st.view==='crit')?'none':'';
-  { const noTbl=['trend','anal','nocrm','bids','crit','rating'].includes(st.view); document.getElementById('onlyBad').closest('label').style.display=noTbl?'none':''; tblBtn.style.display=noTbl?'none':''; }
-  if(st.view==='deals') drawDeals(shown); else if(st.view==='rating') drawRating(rows); else if(st.view==='trend') drawTrend(); else if(st.view==='anal') drawAnal(rows); else if(st.view==='nocrm') drawNoCrm(); else if(st.view==='bids') drawBids(); else if(st.view==='crit') drawCrit(rows); else drawAgg(st.active.size||st.onlyBad?shown:rows, st.view);
+  document.getElementById('tools').style.display=(st.view==='trend'||st.view==='anal'||st.view==='nocrm'||st.view==='bids'||st.view==='crit'||st.view==='or')?'none':'';
+  { const noTbl=['trend','anal','nocrm','bids','crit','rating','or'].includes(st.view); document.getElementById('onlyBad').closest('label').style.display=noTbl?'none':''; tblBtn.style.display=noTbl?'none':''; }
+  if(st.view==='deals') drawDeals(shown); else if(st.view==='rating') drawRating(rows); else if(st.view==='trend') drawTrend(); else if(st.view==='anal') drawAnal(rows); else if(st.view==='nocrm') drawNoCrm(); else if(st.view==='bids') drawBids(); else if(st.view==='crit') drawCrit(rows); else if(st.view==='or') drawOr(rows); else drawAgg(st.active.size||st.onlyBad?shown:rows, st.view);
 }
 
 document.getElementById('note').innerHTML=`
