@@ -43,6 +43,10 @@ TASKLIST_DAYS = 45  # список торгов/просчётов (со ссы�
 TEAM_ROOT_DEPARTMENTS = {"75", "40", "89"}  # «Отдел продаж», «Отдел покупок», «B2B» — все их менеджеры в списках
 TORG_GROUP_ID = 12   # проект «1.2 Торги»
 CALC_GROUP_ID = 10   # проект «1.1 Расчет ремонта США/Канада»
+CHECK_GROUP_IDS = (8, 53, 6)  # «1.01 Китай - Запросы», «1.02 Корея - Запросы», «1.0 Европа - Запросы» — проверки/осмотры
+OR_RED_DAYS = 30     # «Передача на ОР»: красный — больше 30 дней в депозите …
+OR_YELLOW_FROM = 8   # … жёлтый — с 8-го дня в депозите …
+OR_IDLE_DAYS = 7     # … если 7+ дней не было торгов и проверок
 TASKS_LOOKBACK_DAYS = 120  # сколько дней задач в проектах просматривать
 BIDS_DAYS = 45             # вкладка «Ставки»: торги за столько дней (наша ставка vs финальная на bid.cars)
 FINALS_FILE = "data/finals.json"  # финальные ставки с bid.cars (собираются раз в день через браузер, см. README)
@@ -660,12 +664,12 @@ def collect(bx, now_ms):
 
     since = dt.datetime.fromtimestamp((now_ms - TASKS_LOOKBACK_DAYS * DAY_MS) / 1000, dt.timezone.utc)
 
-    def match_group(group_id):
+    def match_group(group_id, side=True):
         tasks = bx.all("tasks.task.list", {
             "filter": {"GROUP_ID": group_id, ">=CREATED_DATE": since.strftime("%Y-%m-%d")},
             "select": ["ID", "TITLE", "DESCRIPTION", "CREATED_DATE", "DEADLINE", "UF_CRM_TASK", "CREATED_BY", "RESPONSIBLE_ID"],
         })
-        for t in tasks:  # задачи без сделки в поле CRM — для вкладки «Задачи без CRM»
+        for t in (tasks if side else []):  # задачи без сделки в поле CRM — для вкладки «Задачи без CRM»
             cr = ms(t.get("createdDate"))
             if cr and cr >= tasklist_from:  # список задач по дням: [id, проект, создана (сек), кто, название, сделка]
                 deal = next((x[2:] for x in (t.get("ufCrmTask") or []) if str(x).startswith("D_")), "")
@@ -684,7 +688,7 @@ def collect(bx, now_ms):
                 nocrm.append({"id": str(t.get("id")), "g": group_id, "t": task_title(t.get("title") or "")[:160],
                               "m": str(t.get("createdBy") or ""), "mn": (t.get("creator") or {}).get("name") or "",
                               "rn": (t.get("responsible") or {}).get("name") or "", "cr": cr})
-        task_log.extend((group_id, ms(t.get("createdDate")), str(t.get("createdBy") or "")) for t in tasks)
+        side and task_log.extend((group_id, ms(t.get("createdDate")), str(t.get("createdBy") or "")) for t in tasks)
         found, linked = {}, 0
         for t in tasks:
             text = f"{t.get('title') or ''} {t.get('description') or ''}"
@@ -719,6 +723,10 @@ def collect(bx, now_ms):
     bids, bids_from, finals = [], now_ms - BIDS_DAYS * DAY_MS, load_finals()
     torgs, torg_stat = match_group(TORG_GROUP_ID)
     calcs, calc_stat = match_group(CALC_GROUP_ID)
+    checks = {}  # «Передача на ОР»: проверки/осмотры по Китаю, Корее, Европе
+    for g in CHECK_GROUP_IDS:
+        for k, v in match_group(g, side=False)[0].items():
+            checks.setdefault(k, []).extend(v)
 
     # менеджеры и офисы: все активные сотрудники продаж/реализации/B2B + ответственные по сделкам
     deps = {d["ID"]: d for d in bx.all("department.get", {})}
@@ -810,7 +818,8 @@ def collect(bx, now_ms):
         if not dir_code:
             dir_code, dir_src = "usa", "default"
         return {"call": call_t, "talk": talk_t, "com": com_t, "sel": sel_t,
-                "torg": torgs.get(i, []), "calc": calcs.get(i, []), "dir": dir_code, "dirSrc": dir_src}
+                "torg": torgs.get(i, []), "calc": calcs.get(i, []), "chk": checks.get(i, []),
+                "dir": dir_code, "dirSrc": dir_src}
 
     def count_between(ts, a, b):
         return sum(1 for t in ts if t and (a is None or t >= a) and (b is None or t <= b))
@@ -829,6 +838,7 @@ def collect(bx, now_ms):
             "sel": {"last": last(x["sel"]), "n30": n30(x["sel"])},
             "torg": {"last": last(x["torg"]), "n30": n30(x["torg"])},
             "calc": {"last": last(x["calc"]), "n30": n30(x["calc"])},
+            "chk": {"last": last(x["chk"]), "n30": n30(x["chk"])},  # проверки Корея/Китай/Европа
             "tot": tot,  # сколько всего с момента попадания в депозит
             "crit": client_criteria(comments.get(i, []), d.get("COMMENTS"),
                                     d.get(car_field) if car_field else None, d.get(year_field) if year_field else None),
@@ -1059,6 +1069,82 @@ def merge_history(hist, snap):
     return keep
 
 
+def or_level(r, now_ms):
+    """Светофор «Передача на ОР»: "red", "yellow" или None.
+    Красный — больше OR_RED_DAYS дней в депозите и OR_IDLE_DAYS+ дней не было торгов/проверок;
+    жёлтый — с OR_YELLOW_FROM-го дня в депозите и OR_IDLE_DAYS+ дней не было торгов/проверок."""
+    if r.get("st") == "UC_23XX7W" or not r.get("ds"):
+        return None
+    acts = [t for t in ((r.get("torg") or {}).get("last"), (r.get("chk") or {}).get("last")) if t]
+    idle = (now_ms - max(acts + [r["ds"]])) / DAY_MS
+    dep = (now_ms - r["ds"]) / DAY_MS
+    if idle < OR_IDLE_DAYS:
+        return None
+    if dep > OR_RED_DAYS:
+        return "red"
+    return "yellow" if dep >= OR_YELLOW_FROM - 1 else None
+
+
+def tg_send(text):
+    token, chat = os.environ.get("TG_BOT_TOKEN"), os.environ.get("TG_CHAT_ID")
+    if not token or not chat:
+        return False
+    body = urllib.parse.urlencode({"chat_id": chat, "text": text, "parse_mode": "HTML",
+                                   "disable_web_page_preview": "true"}).encode()
+    try:
+        with urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage", body, timeout=20) as r:
+            return bool(json.loads(r.read().decode()).get("ok"))
+    except Exception as e:
+        print(f"Telegram: сообщение не отправлено ({type(e).__name__})")
+        return False
+
+
+def notify_or(data, prev, now_ms):
+    """«Передача на ОР»: о депозитах, которые впервые стали жёлтыми/красными, — сообщение в Telegram.
+    Кому уже писали, хранится в данных сайта (orSent), повторно не пишем."""
+    import html
+    from zoneinfo import ZoneInfo
+    rank = {"yellow": 1, "red": 2}
+    rows = {str(r["id"]): r for r in data.get("deals") or []}
+    cur = {}
+    for i, r in rows.items():
+        lv = or_level(r, now_ms)
+        if lv:
+            cur[i] = lv
+    red, yellow = sum(v == "red" for v in cur.values()), sum(v == "yellow" for v in cur.values())
+    print(f"Передача на ОР: красных {red}, жёлтых {yellow}")
+    if not os.environ.get("TG_BOT_TOKEN") or not os.environ.get("TG_CHAT_ID"):
+        print("Передача на ОР: Telegram не настроен (секреты TG_BOT_TOKEN и TG_CHAT_ID), сообщения не отправляются")
+        return
+    site = (site_url() + "#or") if site_url() else ""
+    sent = prev.get("orSent")
+    data["orSent"] = cur
+    if sent is None:  # первый запуск (или история не загрузилась): одна сводка вместо рассылки по всем сразу
+        tg_send(f"<b>Передача на ОР</b>: сейчас 🔴 {red} и 🟡 {yellow} депозитов — список на сайте, "
+                f"вкладка «Передача на ОР». Дальше буду писать о новых.\n{site}")
+        return
+    new = [i for i, lv in cur.items() if rank[lv] > rank.get(sent.get(i), 0)]
+    if not new:
+        return
+    users, portal, kyiv = data.get("users") or {}, data.get("portal") or "", ZoneInfo("Europe/Kyiv")
+    lines = []
+    for i in sorted(new, key=lambda k: (-rank[cur[k]], rows[k]["ds"])):
+        r = rows[i]
+        u = users.get(str(r.get("m"))) or {}
+        acts = [t for t in ((r.get("torg") or {}).get("last"), (r.get("chk") or {}).get("last")) if t]
+        last_act = dt.datetime.fromtimestamp(max(acts) / 1000, kyiv).strftime("%d.%m") if acts else "не было"
+        dep = int((now_ms - r["ds"]) // DAY_MS)
+        icon = "🔴" if cur[i] == "red" else "🟡"
+        lines.append(f'{icon} <a href="{portal}/crm/deal/details/{i}/">#{i}</a> {html.escape((r.get("t") or "")[:60])} — '
+                     f'{html.escape(u.get("n") or "")}{" (" + html.escape(u["office"]) + ")" if u.get("office") else ""}'
+                     f' · в депозите {dep} дн · последний торг/проверка: {last_act}')
+    head = ("<b>Передача на ОР — новые депозиты</b>\n"
+            f"🔴 больше {OR_RED_DAYS} дней в депозите и {OR_IDLE_DAYS}+ дней без торгов/проверок — передать на ОР\n"
+            f"🟡 {OR_IDLE_DAYS}+ дней без торгов/проверок — обсудить с РОПом")
+    for k in range(0, len(lines), 15):
+        tg_send(head + "\n\n" + "\n".join(lines[k:k + 15]) + (f"\n\n{site}" if k + 15 >= len(lines) else ""))
+
+
 def main():
     bx = Bitrix(os.environ.get("BITRIX_WEBHOOK", ""))
     now_ms = int(time.time() * 1000)
@@ -1072,6 +1158,10 @@ def main():
     data["hist"] = merge_history(prev.get("hist") or [], snapshot(data))
     data["daily"] = merge_daily(prev.get("daily"), data.get("daily") or {}, now_ms)
     data["depd"] = merge_depd(prev.get("depd"), data.get("depd") or {}, now_ms)
+    try:
+        notify_or(data, prev, now_ms)  # «Передача на ОР» → Telegram
+    except Exception as e:
+        print(f"Передача на ОР: ошибка уведомлений ({type(e).__name__}: {e})")
     raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
     os.makedirs(SITE_DIR, exist_ok=True)
     enc_path, plain_path = os.path.join(SITE_DIR, "data.enc.json"), os.path.join(SITE_DIR, "data.json")
