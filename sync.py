@@ -43,6 +43,7 @@ TASKLIST_DAYS = 45  # список торгов/просчётов (со ссы�
 TEAM_ROOT_DEPARTMENTS = {"75", "40", "89"}  # «Отдел продаж», «Отдел покупок», «B2B» — все их менеджеры в списках
 TORG_GROUP_ID = 12   # проект «1.2 Торги»
 CALC_GROUP_ID = 10   # проект «1.1 Расчет ремонта США/Канада»
+PICKUP_GROUP_ID = 14  # «1.3 Pick Up» — машину уже купили: такой депозит не идёт в «Передачу на ОР»
 CHECK_GROUP_IDS = (8, 53, 6)  # «1.01 Китай - Запросы», «1.02 Корея - Запросы», «1.0 Европа - Запросы» — проверки/осмотры
 OR_RED_DAYS = 30     # «Передача на ОР»: красный — больше 30 дней в депозите …
 OR_YELLOW_FROM = 8   # … жёлтый — с 8-го дня в депозите …
@@ -565,7 +566,11 @@ def collect(bx, now_ms):
     select = ["ID", "TITLE", "STAGE_ID", "ASSIGNED_BY_ID", "DATE_CREATE", "MOVED_TIME", "CONTACT_ID"]
     if dir_field:
         select.append(dir_field)
-    dep_select = select + ["COMMENTS"] + [f for f in (car_field, year_field) if f]
+    buy_fields = [(c, (f.get("formLabel") or f.get("listLabel") or f.get("title") or "").strip())
+                  for c, f in deal_fields.items() if c.startswith("UF_") and
+                  (f.get("formLabel") or f.get("listLabel") or f.get("title") or "").strip().lower()
+                  in ("номер лота", "покупная стоимость", "название аукциона", "дата покупки", "автомобиль оплачен")]
+    dep_select = select + ["COMMENTS"] + [f for f in (car_field, year_field) if f] + [c for c, _ in buy_fields]
 
     # 1) депозиты в работе
     deals = bx.all("crm.deal.list", {
@@ -727,6 +732,7 @@ def collect(bx, now_ms):
     for g in CHECK_GROUP_IDS:
         for k, v in match_group(g, side=False)[0].items():
             checks.setdefault(k, []).extend(v)
+    pickups = match_group(PICKUP_GROUP_ID, side=False)[0]
 
     # менеджеры и офисы: все активные сотрудники продаж/реализации/B2B + ответственные по сделкам
     deps = {d["ID"]: d for d in bx.all("department.get", {})}
@@ -824,6 +830,31 @@ def collect(bx, now_ms):
     def count_between(ts, a, b):
         return sum(1 for t in ts if t and (a is None or t >= a) and (b is None or t <= b))
 
+    # «Передача на ОР»: машину уже выиграли/купили — такие депозиты не считаем
+    won_by_contact = {}
+    contact_ids = sorted({str(d.get("CONTACT_ID")) for d in deals if d.get("CONTACT_ID")}, key=int)
+    for part in chunks(contact_ids, 50):
+        for flt, label in (({"CATEGORY_ID": 0, "STAGE_ID": ["7", "WON"]}, "другая сделка клиента «Выиграли»"),
+                           ({"CATEGORY_ID": 3}, "сделка клиента в «Логистике»")):
+            for x in bx.all("crm.deal.list", {"filter": dict(flt, CONTACT_ID=part),
+                                              "select": ["ID", "CONTACT_ID", "STAGE_ID", "DATE_CREATE"]}):
+                if str(x.get("STAGE_ID")).split(":")[-1] in ("LOSE", "APOLOGY"):
+                    continue
+                won_by_contact.setdefault(str(x.get("CONTACT_ID")), []).append((ms(x.get("DATE_CREATE")) or 0, label))
+
+    def won_reason(d, start):
+        since_dep = (start or 0) - 3 * DAY_MS
+        if any(t >= since_dep for t in pickups.get(d["ID"], [])):
+            return "задача в «1.3 Pick Up»"
+        for c, label in buy_fields:
+            v = d.get(c)
+            if v not in (None, "", [], "0", "N", 0, False):
+                return f"заполнено «{label}»"
+        for cr, label in won_by_contact.get(str(d.get("CONTACT_ID")), []):
+            if cr >= since_dep:
+                return label
+        return None
+
     rows = []
     for d in deals:
         i, x = d["ID"], analyse(d)
@@ -839,6 +870,7 @@ def collect(bx, now_ms):
             "torg": {"last": last(x["torg"]), "n30": n30(x["torg"])},
             "calc": {"last": last(x["calc"]), "n30": n30(x["calc"])},
             "chk": {"last": last(x["chk"]), "n30": n30(x["chk"])},  # проверки Корея/Китай/Европа
+            "won": won_reason(d, start),  # машину уже выиграли/купили → не в «Передачу на ОР»
             "tot": tot,  # сколько всего с момента попадания в депозит
             "crit": client_criteria(comments.get(i, []), d.get("COMMENTS"),
                                     d.get(car_field) if car_field else None, d.get(year_field) if year_field else None),
@@ -1073,7 +1105,7 @@ def or_level(r, now_ms):
     """Светофор «Передача на ОР»: "red", "yellow" или None.
     Красный — больше OR_RED_DAYS дней в депозите и OR_IDLE_DAYS+ дней не было торгов/проверок;
     жёлтый — с OR_YELLOW_FROM-го дня в депозите и OR_IDLE_DAYS+ дней не было торгов/проверок."""
-    if r.get("st") == "UC_23XX7W" or not r.get("ds"):
+    if r.get("st") == "UC_23XX7W" or not r.get("ds") or r.get("won"):
         return None
     acts = [t for t in ((r.get("torg") or {}).get("last"), (r.get("chk") or {}).get("last")) if t]
     idle = (now_ms - max(acts + [r["ds"]])) / DAY_MS
