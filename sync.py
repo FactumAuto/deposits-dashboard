@@ -44,6 +44,7 @@ TEAM_ROOT_DEPARTMENTS = {"75", "40", "89"}  # «Отдел продаж», «О�
 TORG_GROUP_ID = 12   # проект «1.2 Торги»
 CALC_GROUP_ID = 10   # проект «1.1 Расчет ремонта США/Канада»
 PICKUP_GROUP_ID = 14  # «1.3 Pick Up» — машину уже купили: такой депозит не идёт в «Передачу на ОР»
+REALIZATION_DEPARTMENTS = {"85", "87"}  # «Реализация Олейников», «Релизация Величенко»: их депозиты уже на ОР
 CHECK_GROUP_IDS = (8, 53, 6)  # «1.01 Китай - Запросы», «1.02 Корея - Запросы», «1.0 Европа - Запросы» — проверки/осмотры
 OR_RED_DAYS = 30     # «Передача на ОР»: красный — больше 30 дней в депозите …
 OR_YELLOW_FROM = 8   # … жёлтый — с 8-го дня в депозите …
@@ -764,6 +765,7 @@ def collect(bx, now_ms):
             "office": clean(deps.get(dep, {}).get("NAME")) or "—",
             "grp": clean(deps.get(str(parent), {}).get("NAME")) if parent else "",
             "team": under(dep, TEAM_ROOT_DEPARTMENTS),
+            "real": under(dep, REALIZATION_DEPARTMENTS),  # менеджер отдела реализации
         }
     for m in mgr_ids:  # уволенные / недоступные
         users.setdefault(str(m), {"n": f"ID {m}", "pos": "", "office": "—", "grp": "", "team": False})
@@ -871,6 +873,7 @@ def collect(bx, now_ms):
             "calc": {"last": last(x["calc"]), "n30": n30(x["calc"])},
             "chk": {"last": last(x["chk"]), "n30": n30(x["chk"])},  # проверки Корея/Китай/Европа
             "won": won_reason(d, start),  # машину уже выиграли/купили → не в «Передачу на ОР»
+            "real": bool((users.get(str(d["ASSIGNED_BY_ID"])) or {}).get("real")),  # депозит уже на реализации
             "tot": tot,  # сколько всего с момента попадания в депозит
             "crit": client_criteria(comments.get(i, []), d.get("COMMENTS"),
                                     d.get(car_field) if car_field else None, d.get(year_field) if year_field else None),
@@ -1105,7 +1108,7 @@ def or_level(r, now_ms):
     """Светофор «Передача на ОР»: "red", "yellow" или None.
     Красный — больше OR_RED_DAYS дней в депозите и OR_IDLE_DAYS+ дней не было торгов/проверок;
     жёлтый — с OR_YELLOW_FROM-го дня в депозите и OR_IDLE_DAYS+ дней не было торгов/проверок."""
-    if r.get("st") == "UC_23XX7W" or not r.get("ds") or r.get("won"):
+    if r.get("st") == "UC_23XX7W" or not r.get("ds") or r.get("won") or r.get("real"):
         return None
     acts = [t for t in ((r.get("torg") or {}).get("last"), (r.get("chk") or {}).get("last")) if t]
     idle = (now_ms - max(acts + [r["ds"]])) / DAY_MS
