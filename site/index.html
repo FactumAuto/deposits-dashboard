@@ -1066,25 +1066,27 @@ function orInfo(d){
   const acts=[d.torg&&d.torg.last,d.chk&&d.chk.last].filter(Boolean);
   const ref=Math.max(d.ds||0,...acts), dep=d.ds?age(d.ds):null, idle=ref?age(ref):null;
   let lv='';
-  if(d.st!=='UC_23XX7W'&&d.ds&&idle>=OR_IDLE_DAYS){ if(dep>OR_RED_DAYS) lv='red'; else if(dep>=OR_YELLOW_FROM-1) lv='yellow'; }
+  if(d.st!=='UC_23XX7W'&&d.ds&&!d.won&&idle>=OR_IDLE_DAYS){ if(dep>OR_RED_DAYS) lv='red'; else if(dep>=OR_YELLOW_FROM-1) lv='yellow'; }
   return {lv,dep,idle,last:acts.length?Math.max(...acts):null};
 }
 function drawOr(rows){
-  const list=rows.filter(d=>d.st!=='UC_23XX7W').map(d=>Object.assign({d},orInfo(d)));
+  const all=rows.filter(d=>d.st!=='UC_23XX7W').map(d=>Object.assign({d},orInfo(d)));
+  const won=all.filter(x=>x.d.won), list=all.filter(x=>!x.d.won);
   const red=list.filter(x=>x.lv==='red'), yel=list.filter(x=>x.lv==='yellow'), ok=list.filter(x=>!x.lv);
-  let L=st.orF==='red'?red:st.orF==='yellow'?yel:st.orF==='all'?list:[...red,...yel];
+  let L=st.orF==='red'?red:st.orF==='yellow'?yel:st.orF==='all'?list:st.orF==='won'?won:[...red,...yel];
   const rk={red:0,yellow:1,'':2};
   L=[...L].sort((a,b)=>rk[a.lv]-rk[b.lv]||b.dep-a.dep);
   const fd=t=>t?new Date(t).toLocaleDateString('ru-RU',{timeZone:'Europe/Kiev',day:'2-digit',month:'2-digit'}):'—';
   const who=m=>U[m]?U[m].n:'', off=m=>U[m]?U[m].office:'';
   const tile=(k,cls,l,v,s)=>`<div class="an-tile t2 or-${cls}${st.orF===k?' sel':''}" data-orf="${k}"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`;
-  const badge=x=>x.lv==='red'?'<span class="or-b red">передать на ОР</span>':x.lv==='yellow'?'<span class="or-b yellow">обсудить с РОПом</span>':'<span class="or-b ok">в работе</span>';
+  const badge=x=>x.d.won?`<span class="or-b ok" title="${esc(x.d.won)}">выиграна: ${esc(x.d.won)}</span>`:x.lv==='red'?'<span class="or-b red">передать на ОР</span>':x.lv==='yellow'?'<span class="or-b yellow">обсудить с РОПом</span>':'<span class="or-b ok">в работе</span>';
   vbox.innerHTML=`<div class="card"><div class="vb-h tb-h"><h3>Передача на ОР</h3><span class="muted small">депозиты в работе (без «на возврате») · торги и проверки (Корея, Китай, Европа) по задачам в проектах</span></div>
     <div class="an-tiles">
       ${tile('red','red','🔴 Передать на ОР',red.length,`больше ${OR_RED_DAYS} дней в депозите и ${OR_IDLE_DAYS}+ дней без торгов/проверок`)}
       ${tile('yellow','yellow','🟡 Обсудить с РОПом',yel.length,`с ${OR_YELLOW_FROM}-го дня в депозите и ${OR_IDLE_DAYS}+ дней без торгов/проверок`)}
       ${tile('flag','flag','Красные + жёлтые',red.length+yel.length,'показаны по умолчанию')}
       ${tile('all','ok','Все депозиты',list.length,`${ok.length} в норме`)}
+      ${tile('won','ok','Уже выиграны / куплены',won.length,'не считаются: Pick Up, лот, «Выиграли», логистика')}
     </div>
     ${L.length?`<div class="rtbl-wrap"><table class="rtbl or-tbl"><thead><tr><th>Сделка</th><th>Менеджер</th><th class="hide-m">Офис</th><th class="num">В депозите</th><th class="num">Без торгов/проверок</th><th class="hide-m">Последний торг</th><th class="hide-m">Последняя проверка</th><th>Статус</th></tr></thead><tbody>
       ${L.map(x=>{ const d=x.d; return `<tr class="or-row ${x.lv||'ok'}"><td class="or-id"><a href="${D.portal}/crm/deal/details/${d.id}/" target="_blank" rel="noopener">#${d.id}</a><span class="dirtag ${d.dir||'usa'} ${d.dirSrc==='field'?'':'auto'}">${DIRN[d.dir||'usa']}${d.dirSrc==='field'?'':'*'}</span>${d.t?`<div class="small muted or-t">${esc(d.t)}</div>`:''}</td>
